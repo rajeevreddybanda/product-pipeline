@@ -1,0 +1,57 @@
+name: Daily product pipeline
+
+on:
+  schedule:
+    - cron: "30 3 * * *"   # 09:00 IST daily (cron runs in UTC)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pipeline
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Install browser (only for gumroad mode)
+        if: ${{ vars.PUBLISH_MODE == 'gumroad' }}
+        run: playwright install --with-deps chromium
+      - name: Run pipeline
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GUMROAD_STORAGE_STATE_B64: ${{ secrets.GUMROAD_STORAGE_STATE_B64 }}
+          PUBLISH_MODE: ${{ vars.PUBLISH_MODE || 'queue' }}
+          PUBLISH_LIVE: ${{ vars.PUBLISH_LIVE || 'false' }}
+          PRODUCTS_PER_RUN: ${{ vars.PRODUCTS_PER_RUN || '1' }}
+          BUY_LINK: ${{ vars.BUY_LINK }}
+          CONTACT_LINK: ${{ vars.CONTACT_LINK }}
+          SELLER_NAME: ${{ vars.SELLER_NAME || 'Student Templates' }}
+          SITE_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+        run: python -m pipeline.main
+      - name: Upload products and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: products-and-logs
+          path: |
+            output/
+            logs/
+          retention-days: 14
+      - name: Save history (also keeps the schedule alive)
+        if: always()
+        run: |
+          git config user.name "pipeline-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add state/ docs/
+          git diff --cached --quiet || (git commit -m "Update history" && git push)
